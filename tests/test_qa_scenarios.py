@@ -1003,3 +1003,48 @@ async def test_live_practice_day_regressions_pagination_410_ampm_ooo_events(tmp_
         assert "only a manager" in merged_m.reply_text.lower()
     finally:
         await nlp.llm.close()
+
+
+@pytest.mark.asyncio
+async def test_initialize_waits_when_previous_day_finished_then_starts(tmp_path, monkeypatch) -> None:
+    """When server returns finished=true on /status (after prior day), initialize(wait_for_day=True) waits cleanly for new run."""
+    import asyncio as _asyncio
+
+    async def fast_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(_asyncio, "sleep", fast_sleep)
+
+    poll = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/status":
+            poll["n"] += 1
+            if poll["n"] == 1:
+                return httpx.Response(200, json={"finished": True, "ends_at": "22:00", "hotel_time": "22:00"})
+            return httpx.Response(200, json={"finished": False, "ends_at": "22:00", "hotel_time": "06:00"})
+        if request.url.path == "/rooms":
+            return httpx.Response(200, json={"hotel_time": "06:00", "rooms": []})
+        if request.url.path == "/bookings":
+            return httpx.Response(200, json={"hotel_time": "06:00", "page": 1, "pages": 1, "bookings": []})
+        if request.url.path == "/events":
+            return httpx.Response(200, json={"hotel_time": "06:00", "events": [], "next": 0})
+        return httpx.Response(404)
+
+    settings = Settings(llm_provider="none", state_dir=tmp_path / "state", log_dir=tmp_path / "logs")
+    api = HotelApiClient(
+        base_url="http://mockhotel",
+        api_key="test_key",
+        rate_limiter=SlidingWindowRateLimiter(max_calls=1000, period_sec=1.0, min_spacing_sec=0.0),
+        transport=httpx.MockTransport(handler),
+    )
+    nlp = HotelNLP(UnifiedLLMClient(settings))
+    eng = HotelEngine(settings=settings, api=api, nlp=nlp, enable_desktop_notify=False)
+    try:
+        await eng.initialize(wait_for_day=True, fresh=True)
+        assert poll["n"] >= 2
+        assert eng.state.day_finished is False
+        assert eng.state.day_status == "running"
+    finally:
+        await api.close()
+        await nlp.llm.close()

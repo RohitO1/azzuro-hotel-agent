@@ -43,6 +43,6 @@ For unstructured comments, messages, and mid-day notices, I built a **hybrid AI 
 ### [2:20 – 3:00] 4. Results & Business Value
 > **[Screen: Show the Live Rules Checklist all green ticks (`✓`) and the Demo / Practice Score at `100 / 100`]**
 
-"I verified the entire system with **50 automated tests** and full-day simulations covering 8-room checkout bursts, concurrent repairs, prompt-injection attacks, slow AI fallback, crash-and-restart recovery, and mid-day floor evacuations — scoring **100 out of 100 with zero rule violations** in simulation.
+"I verified the entire system with **51 automated tests** and full-day simulations covering 8-room checkout bursts, concurrent repairs, prompt-injection attacks, slow AI fallback, crash-and-restart recovery, and mid-day floor evacuations — scoring **100 out of 100 with zero rule violations** in simulation.
 
 In real business terms, this gives a small hotel 24/7 consistency: zero missed arrivals, zero unauthorized refund promises, strict safety compliance, and clear visibility for staff in plain language. Thank you!"

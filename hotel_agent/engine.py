@@ -101,13 +101,27 @@ class HotelEngine:
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
     async def initialize(self, *, wait_for_day: bool = False, fresh: bool = False) -> None:
+        rooms: list[Any] = []
+        bookings: list[Any] = []
+        first_events: list[dict[str, Any]] = []
+        next_cursor: int | str = 0
+
         while not self._stop_event.is_set():
             try:
                 status_data = await self.api.get_status()
                 self.state.status_raw = status_data
                 self.state.update_clock(self.api.last_hotel_time, self.api.last_hotel_minutes)
-                self.state.day_finished = self._is_day_finished(status_data)
-                self.state.day_status = "finished" if self.state.day_finished else "running"
+                is_fin = self._is_day_finished(status_data)
+                if is_fin and wait_for_day:
+                    self.state.day_status = "waiting_to_start"
+                    logger.info("Previous hotel day finished — waiting for a new hotel day to start on the interview page...")
+                    await asyncio.sleep(4.0)
+                    continue
+                self.state.day_finished = is_fin
+                self.state.day_status = "finished" if is_fin else "running"
+                rooms = await self.api.get_rooms()
+                bookings = await self.api.get_bookings()
+                first_events, next_cursor = await self.api.get_events(after=0)
                 break
             except DayNotRunningError:
                 self.state.day_status = "waiting_to_start"
@@ -119,9 +133,6 @@ class HotelEngine:
         if self._stop_event.is_set():
             return
 
-        rooms = await self.api.get_rooms()
-        bookings = await self.api.get_bookings()
-        first_events, next_cursor = await self.api.get_events(after=0)
         fingerprint = self._compute_run_fingerprint(bookings, first_events)
 
         restored = (

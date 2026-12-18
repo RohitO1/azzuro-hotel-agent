@@ -1,7 +1,7 @@
 # Requirements Audit (`REQUIREMENTS_CHECK.md`) — Post-Phase 5
 
 **Audit Policy:**
-- `DONE-VERIFIED`: Directly proved by executed automated tests (`50/50` passing in `pytest -v`, including QA scenarios `T1`–`T11`, Node JS frontend execution, and live Practice Day regressions), live Gemini API calls, live local dashboard checks (`HTTP 200`), or live Azzurro Practice Day API logs (`89/100` prior to fixing `/bookings` pagination).
+- `DONE-VERIFIED`: Directly proved by executed automated tests (`51/51` passing in `pytest -v`, including QA scenarios `T1`–`T11`, Node JS frontend execution, and live Practice Day regressions), live Gemini API calls, live local dashboard checks (`HTTP 200`), or live Azzurro Practice Day API logs (`89/100` prior to fixing `/bookings` pagination).
 - `DONE-UNTESTED`: Implemented in code, not yet exercised by a live run.
 - `PARTIAL`: Implemented and verified locally/on `MockHotelServer`, awaiting the live Azzurro Practice Day (`200 OK` payloads) or final human action (recording the video).
 - `MISSING`: Not yet completed (`R42` GitHub remote repository creation & push).
@@ -58,7 +58,7 @@
 ---
 
 ## Summary Counts (Post-Phase 5 — Total 42 Requirements)
-- **DONE-VERIFIED**: **35** (`R2`, `R3`, `R7`–`R18`, `R19`, `R20`, `R22`–`R40` — proved by **50/50 passing tests** in `pytest -v` including `T1`–`T11` + live Practice Day regression tests, live Practice Day (`89/100`, Cleaning `10/10`, Notice `25/25`), and live HTTP 200 dashboard)
+- **DONE-VERIFIED**: **35** (`R2`, `R3`, `R7`–`R18`, `R19`, `R20`, `R22`–`R40` — proved by **51/51 passing tests** in `pytest -v` including `T1`–`T11` + live Practice Day regression tests, live Practice Day (`89/100`, Cleaning `10/10`, Notice `25/25`), and live HTTP 200 dashboard)
 - **DONE-UNTESTED**: **1** (`R5` — one-time 30-min Final Run)
 - **PARTIAL**: **5** (`R1`, `R4`, `R6`, `R21` re-verification Practice Day after fixing `/bookings` pagination; `R41` video recording)
 - **MISSING**: **1** (`R42` — pushing repository to GitHub)
