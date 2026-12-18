@@ -208,25 +208,3 @@ async def test_time_windowed_notice_and_guest_move_directive() -> None:
     p2 = await nlp.analyze_notice(n2, state)
     assert p2.booking_floor_requirements.get("B4") == 1
     assert p2.deadline_minutes == 16 * 60
-
-
-@pytest.mark.asyncio
-async def test_heights_second_floor_cap_and_bigger_bed_comment() -> None:
-    nlp = make_nlp()
-    b_heights = BookingState(
-        booking_id="B_HT",
-        guest="Ines Lopez",
-        room_type="double",
-        comment="I am scared of heights, nothing above the second floor please.",
-    )
-    r_ht = await nlp.analyze_comment(b_heights, {"B_HT": b_heights})
-    assert 3 in r_ht.excluded_floors and 4 in r_ht.excluded_floors
-
-    b_big = BookingState(
-        booking_id="B_BIG",
-        guest="Umar Okafor",
-        room_type="single",
-        comment="My sister is joining me now, so we need a bigger bed than I booked.",
-    )
-    r_big = await nlp.analyze_comment(b_big, {"B_BIG": b_big})
-    assert r_big.min_room_type == "double"

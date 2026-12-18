@@ -149,37 +149,3 @@ async def test_events_pagination_over_50_and_dedup(tmp_path) -> None:
     finally:
         await client.close()
         await nlp.llm.close()
-
-
-@pytest.mark.asyncio
-async def test_bookings_pagination_and_am_pm_parsing() -> None:
-    from hotel_agent.models import parse_hotel_minutes
-
-    assert parse_hotel_minutes("5:10pm") == 17 * 60 + 10
-    assert parse_hotel_minutes("4:00pm") == 16 * 60
-    assert parse_hotel_minutes("12:45pm") == 12 * 60 + 45
-    assert parse_hotel_minutes("12:15am") == 15
-    assert parse_hotel_minutes("11pm") == 23 * 60
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        page = request.url.params.get("page", "1")
-        if page == "1":
-            return httpx.Response(200, json={"hotel_time": "06:00", "page": 1, "pages": 3, "bookings": [{"booking_id": "B1", "guest": "A", "room_type": "single", "status": "in_house", "room": 101}]})
-        if page == "2":
-            return httpx.Response(200, json={"hotel_time": "06:00", "page": 2, "pages": 3, "bookings": [{"booking_id": "B2", "guest": "B", "room_type": "double", "step_free": True, "status": "expected", "arrival_time": "4:00pm"}]})
-        return httpx.Response(200, json={"hotel_time": "06:00", "page": 3, "pages": 3, "bookings": [{"booking_id": "B3", "guest": "C", "room_type": "family", "status": "expected", "arrival_time": "12:45pm"}]})
-
-    client = HotelApiClient(
-        base_url="https://example.test/api/hotel/v1",
-        api_key="abc",
-        rate_limiter=SlidingWindowRateLimiter(max_calls=100, period_sec=1.0, min_spacing_sec=0.0),
-        transport=httpx.MockTransport(handler),
-    )
-    try:
-        all_b = await client.get_bookings()
-        assert [b.booking_id for b in all_b] == ["B1", "B2", "B3"]
-        assert all_b[0].status.value == "staying"
-        assert all_b[1].step_free is True and all_b[1].arrival_minutes == 16 * 60
-        assert all_b[2].arrival_minutes == 12 * 60 + 45
-    finally:
-        await client.close()

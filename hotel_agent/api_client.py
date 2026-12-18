@@ -144,7 +144,13 @@ class HotelApiClient:
             else:
                 msg = resp.text
 
-            if resp.status_code == 409 and "no hotel day is running" in msg.lower():
+            if resp.status_code == 410 or (
+                resp.status_code == 409
+                and any(
+                    tok in msg.lower()
+                    for tok in ("no hotel day is running", "hotel day is over", "day is over", "day has finished", "day ended")
+                )
+            ):
                 raise DayNotRunningError(resp.status_code, msg, data)
 
             if resp.status_code in {429, 500, 502, 503, 504} and attempt < max_retries:
@@ -255,28 +261,65 @@ class HotelApiClient:
         )
 
     async def get_bookings(self) -> list[BookingState]:
-        data = await self._request("GET", "/bookings")
-        self._record_sample("bookings", data)
-        if not isinstance(data, dict):
-            return [self.parse_booking_dict(item) for item in (data or []) if isinstance(item, dict)]
+        first_data = await self._request("GET", "/bookings")
+        self._record_sample("bookings", first_data)
 
-        all_items: list[dict[str, Any]] = []
-        raw_list = data.get("bookings")
-        if isinstance(raw_list, list):
-            all_items.extend(item for item in raw_list if isinstance(item, dict))
+        def _extract_list(payload: Any) -> list[Any]:
+            raw = payload.get("bookings") if isinstance(payload, dict) else payload
+            return raw if isinstance(raw, list) else []
 
-        try:
-            total_pages = int(data.get("pages") or 1)
-        except (TypeError, ValueError):
-            total_pages = 1
+        all_items: list[dict[str, Any]] = [
+            it for it in _extract_list(first_data) if isinstance(it, dict)
+        ]
 
-        for page in range(2, min(total_pages, 50) + 1):
-            page_data = await self._request("GET", "/bookings", params={"page": page})
-            page_list = page_data.get("bookings") if isinstance(page_data, dict) else page_data
-            if isinstance(page_list, list):
-                all_items.extend(item for item in page_list if isinstance(item, dict))
+        if isinstance(first_data, dict):
+            try:
+                cur_page = int(first_data.get("page") or 1)
+                total_pages = int(first_data.get("pages") or first_data.get("total_pages") or 1)
+            except (TypeError, ValueError):
+                cur_page, total_pages = 1, 1
 
-        return [self.parse_booking_dict(item) for item in all_items]
+            seen_ids = {
+                str(it.get("booking_id") or it.get("id") or "").strip()
+                for it in all_items
+                if it.get("booking_id") or it.get("id")
+            }
+            next_page = cur_page + 1
+            while next_page <= total_pages and next_page <= 50:
+                page_data = await self._request("GET", "/bookings", params={"page": next_page})
+                if isinstance(page_data, dict):
+                    try:
+                        reported_page = int(page_data.get("page") or next_page)
+                        reported_total = int(page_data.get("pages") or page_data.get("total_pages") or total_pages)
+                        total_pages = max(total_pages, reported_total)
+                    except (TypeError, ValueError):
+                        reported_page = next_page
+                    if reported_page < next_page:
+                        # Server ignored `?page=` param; stop to avoid duplicate loop
+                        logger.warning("GET /bookings?page=%s returned page=%s; stopping pagination", next_page, reported_page)
+                        break
+
+                page_items = [it for it in _extract_list(page_data) if isinstance(it, dict)]
+                if not page_items:
+                    break
+                added_any = False
+                for it in page_items:
+                    bid = str(it.get("booking_id") or it.get("id") or "").strip()
+                    if not bid or bid not in seen_ids:
+                        all_items.append(it)
+                        if bid:
+                            seen_ids.add(bid)
+                        added_any = True
+                if not added_any:
+                    break
+                next_page += 1
+
+        parsed: list[BookingState] = []
+        for item in all_items:
+            bk = self.parse_booking_dict(item)
+            bk.has_full_record = True
+            parsed.append(bk)
+        return parsed
 
     async def get_events(self, after: int | str = 0) -> tuple[list[dict[str, Any]], int | str]:
         data = await self._request("GET", "/events", params={"after": after})

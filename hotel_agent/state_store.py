@@ -215,6 +215,7 @@ class StateStore:
     def merge_hourly_bookings(self, api_bookings: list[BookingState]) -> None:
         """Merge GET /bookings carefully without letting stale hourly data clobber events."""
         for ab in api_bookings:
+            ab.has_full_record = True
             if ab.booking_id and ab.booking_id not in self.initial_booking_anchors:
                 self.initial_booking_anchors[ab.booking_id] = ab.guest
             existing = self.bookings.get(ab.booking_id)
@@ -224,43 +225,57 @@ class StateStore:
                     self.pending_comment_bookings.add(ab.booking_id)
                 continue
 
-            # Never revert terminal or advanced states from hourly snapshot
-            if ab.status == NormalizedStatus.CANCELLED and existing.status != NormalizedStatus.CANCELLED:
-                existing.status = NormalizedStatus.CANCELLED
-                existing.status_raw = "cancelled"
-                existing.arrived_at = None
-                if existing.room and existing.room in self.rooms and self.rooms[existing.room].occupied_by in {existing.booking_id, existing.guest}:
-                    self.rooms[existing.room].occupied_by = None
-                existing.room = None
-                continue
-
-            if existing.last_event_seq > 0:
-                upd = existing.event_updated_fields
-                if "guest" not in upd and ab.guest:
+            # If existing was only a partial stub created by an event (e.g., guest.arrived / booking.changed
+            # for a booking that was on page 2+ before pagination finished), hydrate missing base fields
+            # while respecting fields explicitly overridden by live events (`event_overridden_fields`)
+            # and never reverting advanced/terminal status!
+            if not existing.has_full_record:
+                ov = existing.event_overridden_fields
+                if not existing.guest and ab.guest and "guest" not in ov:
                     existing.guest = ab.guest
-                if "room_type" not in upd and ab.room_type:
+                if "room_type" not in ov:
                     existing.room_type = ab.room_type
-                if "children" not in upd:
+                if "children" not in ov:
                     existing.children = ab.children
-                if "step_free" not in upd and ab.step_free:
-                    existing.step_free = True
-                if "nights" not in upd:
+                if "step_free" not in ov:
+                    existing.step_free = ab.step_free
+                if "nights" not in ov:
                     existing.nights = ab.nights
-                if "arrival_time" not in upd and existing.arrival_time is None and ab.arrival_time is not None:
+                if existing.arrival_time is None and ab.arrival_time is not None and "arrival_time" not in ov:
                     existing.arrival_time = ab.arrival_time
                     existing.arrival_minutes = ab.arrival_minutes
-                if "checkout_due" not in upd and existing.checkout_due is None and ab.checkout_due is not None:
+                if existing.checkout_due is None and ab.checkout_due is not None and "checkout_due" not in ov:
                     existing.checkout_due = ab.checkout_due
                     existing.checkout_minutes = ab.checkout_minutes
-                if "comment" not in upd and ab.comment.strip() and not existing.comment.strip():
+                if existing.room is None and ab.room is not None and "room" not in ov and existing.status not in {
+                    NormalizedStatus.CANCELLED,
+                    NormalizedStatus.CHECKED_OUT,
+                }:
+                    existing.room = ab.room
+                if ab.comment and not existing.comment and "comment" not in ov:
                     existing.comment = ab.comment
-                    self.pending_comment_bookings.add(existing.booking_id)
+                    if ab.comment.strip():
+                        self.pending_comment_bookings.add(existing.booking_id)
+                existing.has_full_record = True
+                # If a staying guest just got hydrated with step_free/room_type that makes current room invalid, flag move!
                 if existing.status == NormalizedStatus.STAYING and existing.room and existing.room in self.rooms:
                     cur_rm = self.rooms[existing.room]
                     if existing.requires_step_free() and cur_rm.floor != 1:
                         existing.needs_move_reason = "booking_changed_step_free"
                     elif ROOM_TYPE_RANK[cur_rm.type] < ROOM_TYPE_RANK[existing.effective_room_type()]:
                         existing.needs_move_reason = "booking_changed_room_type"
+                continue
+
+            # Never revert terminal or advanced states from hourly snapshot once full record is already known
+            if existing.last_event_seq > 0:
+                if not existing.guest and ab.guest:
+                    existing.guest = ab.guest
+                if existing.arrival_time is None and ab.arrival_time is not None:
+                    existing.arrival_time = ab.arrival_time
+                    existing.arrival_minutes = ab.arrival_minutes
+                if existing.checkout_due is None and ab.checkout_due is not None:
+                    existing.checkout_due = ab.checkout_due
+                    existing.checkout_minutes = ab.checkout_minutes
                 continue
 
             # Even without events, don't clobber local status transitions or local assignments
@@ -297,7 +312,6 @@ class StateStore:
 
     def apply_event(self, ev: dict[str, Any]) -> bool:
         ev_id_raw = ev.get("event_id")
-        ev_seq_raw = ev.get("seq")
         ev_type = str(ev.get("type") or "").strip()
         occurred_raw = ev.get("occurred_at")
         occurred_min = parse_hotel_minutes(occurred_raw) or self.hotel_minutes
@@ -315,14 +329,16 @@ class StateStore:
             # Keep bounded memory while preserving recent IDs
             self.seen_event_ids = set(sorted(self.seen_event_ids)[-2500:])
 
-        try:
-            if ev_seq_raw is not None:
-                ev_seq = int(ev_seq_raw)
-            elif ev_id_raw is not None:
-                ev_seq = int(ev_id_raw)
-            else:
+        seq_raw = ev.get("seq")
+        if seq_raw is not None:
+            try:
+                ev_seq = int(seq_raw)
+            except Exception:
                 ev_seq = len(self.recent_events) + 1
-        except Exception:
+        elif ev_id_raw is not None:
+            m_seq = re.search(r"\d+", str(ev_id_raw))
+            ev_seq = int(m_seq.group(0)) if m_seq else len(self.recent_events) + 1
+        else:
             ev_seq = len(self.recent_events) + 1
 
         if self.first_event_anchor is None:
@@ -342,51 +358,55 @@ class StateStore:
             b = HotelApiClient.parse_booking_dict(payload)
             if not b.booking_id and data.get("booking_id"):
                 b.booking_id = str(data["booking_id"])
+            b.has_full_record = True
             if b.booking_id:
                 existing = self.bookings.get(b.booking_id)
-                if existing is not None and (
-                    existing.status in {
-                        NormalizedStatus.CANCELLED,
-                        NormalizedStatus.STAYING,
-                        NormalizedStatus.CHECKED_OUT,
-                        NormalizedStatus.ARRIVED_WAITING,
-                    }
-                    or (existing.last_event_occurred_at is not None and occurred_min <= existing.last_event_occurred_at)
-                ):
-                    # Delayed/out-of-order booking.created must not resurrect a cancelled or already-progressed booking
-                    if not existing.guest and b.guest:
+                if existing is not None:
+                    # Handle out-of-order delivery (e.g., booking.cancelled or booking.changed arrived first!)
+                    ov = existing.event_overridden_fields
+                    if b.guest and not existing.guest and "guest" not in ov:
                         existing.guest = b.guest
-                    if existing.arrival_time is None and b.arrival_time is not None:
+                    if "room_type" not in ov:
+                        existing.room_type = b.room_type
+                    if "children" not in ov:
+                        existing.children = b.children
+                    if "step_free" not in ov:
+                        existing.step_free = b.step_free
+                    if "nights" not in ov:
+                        existing.nights = b.nights
+                    if "arrival_time" not in ov and existing.arrival_time is None:
                         existing.arrival_time = b.arrival_time
                         existing.arrival_minutes = b.arrival_minutes
-                    if b.comment.strip() and not existing.comment:
+                    if "checkout_due" not in ov and existing.checkout_due is None:
+                        existing.checkout_due = b.checkout_due
+                        existing.checkout_minutes = b.checkout_minutes
+                    if b.comment and "comment" not in ov and not existing.comment:
                         existing.comment = b.comment
-                        self.pending_comment_bookings.add(existing.booking_id)
+                        self.pending_comment_bookings.add(b.booking_id)
+                    existing.has_full_record = True
                     existing.last_event_seq = max(existing.last_event_seq, ev_seq)
                 else:
                     b.last_event_seq = ev_seq
-                    b.last_event_occurred_at = occurred_min
-                    b.event_updated_fields.update({"guest", "room_type", "children", "step_free", "nights", "comment", "arrival_time"})
                     self.bookings[b.booking_id] = b
                     if b.comment.strip():
                         self.pending_comment_bookings.add(b.booking_id)
-                    # Re-queue earlier bookings whose comments reference another guest/companion
-                    for other in self.bookings.values():
-                        if other.booking_id != b.booking_id and other.comment.strip():
-                            if other.status not in {NormalizedStatus.CANCELLED, NormalizedStatus.CHECKED_OUT}:
-                                if re.search(
-                                    r"\b(next\s+to|near|beside|adjacent|adjoining|same\s+floor|away\s+from|"
-                                    r"separate\s+from|friend|colleague|partner|parents|family|travell?ing\s+with)\b",
-                                    other.comment,
-                                    flags=re.IGNORECASE,
-                                ):
-                                    self.pending_comment_bookings.add(other.booking_id)
+                # Re-queue earlier bookings whose comments reference another guest/companion
+                for other in self.bookings.values():
+                    if other.booking_id != b.booking_id and other.comment.strip():
+                        if other.status not in {NormalizedStatus.CANCELLED, NormalizedStatus.CHECKED_OUT}:
+                            if re.search(
+                                r"\b(next\s+to|near|beside|adjacent|adjoining|same\s+floor|away\s+from|"
+                                r"separate\s+from|friend|colleague|partner|parents|family|travell?ing\s+with)\b",
+                                other.comment,
+                                flags=re.IGNORECASE,
+                            ):
+                                self.pending_comment_bookings.add(other.booking_id)
 
         elif ev_type == "booking.changed":
             bid = str(data.get("booking_id") or "").strip()
             b = self.bookings.get(bid)
             if b is None and bid:
-                b = BookingState(booking_id=bid)
+                b = BookingState(booking_id=bid, has_full_record=False)
                 self.bookings[bid] = b
             if b is not None:
                 b.last_event_seq = ev_seq
@@ -401,39 +421,36 @@ class StateStore:
                     if k not in {"booking_id", "changes", "booking", "field", "new_value", "value"}:
                         changes[k] = v
 
+                for ck in changes:
+                    b.event_overridden_fields.add(ck)
+
                 if "guest" in changes:
                     b.guest = str(changes["guest"] or "")
-                    b.event_updated_fields.add("guest")
                 if "room_type" in changes:
                     rt = str(changes["room_type"]).lower()
                     if rt in {"single", "double", "family"}:
                         b.room_type = rt  # type: ignore[assignment]
-                        b.event_updated_fields.add("room_type")
                 if "children" in changes:
                     b.children = int(changes["children"] or 0)
-                    b.event_updated_fields.add("children")
                 if "step_free" in changes:
                     b.step_free = bool(changes["step_free"])
-                    b.event_updated_fields.add("step_free")
                 if "nights" in changes:
                     b.nights = int(changes["nights"] or 1)
-                    b.event_updated_fields.add("nights")
                 if "status" in changes:
-                    b.status_raw = str(changes["status"])
-                    b.status = normalize_booking_status(b.status_raw)
+                    new_st = normalize_booking_status(str(changes["status"]))
+                    if b.status != NormalizedStatus.CANCELLED:
+                        b.status_raw = str(changes["status"])
+                        b.status = new_st
                 if "room" in changes:
                     rv = changes["room"]
                     b.room = str(rv).strip() if rv not in (None, "", False) else None
                 if "arrival_time" in changes:
                     b.arrival_time = str(changes["arrival_time"]) if changes["arrival_time"] else None
                     b.arrival_minutes = parse_hotel_minutes(b.arrival_time)
-                    b.event_updated_fields.add("arrival_time")
                 if "checkout_due" in changes:
                     b.checkout_due = str(changes["checkout_due"]) if changes["checkout_due"] else None
                     b.checkout_minutes = parse_hotel_minutes(b.checkout_due)
-                    b.event_updated_fields.add("checkout_due")
                 if "comment" in changes:
-                    b.event_updated_fields.add("comment")
                     new_comment = str(changes["comment"] or "")
                     if new_comment != b.comment:
                         b.comment = new_comment
@@ -453,12 +470,10 @@ class StateStore:
             bid = str(data.get("booking_id") or "").strip()
             b = self.bookings.get(bid)
             if b is None and bid:
-                b = BookingState(booking_id=bid)
+                b = BookingState(booking_id=bid, has_full_record=False)
                 self.bookings[bid] = b
             if b is not None:
                 b.last_event_seq = ev_seq
-                b.cancelled_at = occurred_min
-                b.last_event_occurred_at = occurred_min
                 b.status = NormalizedStatus.CANCELLED
                 b.status_raw = "cancelled"
                 b.arrived_at = None
@@ -470,16 +485,15 @@ class StateStore:
             bid = str(data.get("booking_id") or "").strip()
             b = self.bookings.get(bid)
             if b is None and bid:
-                b = BookingState(booking_id=bid)
+                b = BookingState(booking_id=bid, has_full_record=False)
                 self.bookings[bid] = b
             if b is not None and b.status != NormalizedStatus.CANCELLED:
                 b.last_event_seq = ev_seq
-                b.last_event_occurred_at = occurred_min
                 if "room" in data and data["room"] not in (None, "", False):
                     b.room = str(data["room"]).strip()
 
                 assigned_room = self.rooms.get(b.room) if b.room else None
-                if assigned_room is not None and self.is_room_immediately_valid_for(assigned_room, b):
+                if b.has_full_record and assigned_room is not None and self.is_room_immediately_valid_for(assigned_room, b):
                     b.status = NormalizedStatus.STAYING
                     b.status_raw = "staying"
                     b.checked_in_at = occurred_min
@@ -564,7 +578,6 @@ class StateStore:
                     )
                 )
                 self.pending_notices.append(nid)
-
         return True
 
     def validate_assignment(self, b: BookingState, rm: RoomState) -> tuple[bool, str]:

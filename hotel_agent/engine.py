@@ -49,6 +49,7 @@ class HotelEngine:
         self._last_overrides_mtime: float = 0.0
         self._stop_event = asyncio.Event()
         self._force_rooms_refresh = False
+        self._last_bookings_refresh_mono: float = 0.0
         self._state_dirty = False
 
         # Non-blocking background AI tasks & deduplication guards
@@ -155,6 +156,8 @@ class HotelEngine:
             self.state.merge_hourly_bookings(bookings)
             await self._poll_events()
 
+        self._last_bookings_refresh_mono = time.monotonic()
+
         self.state.update_clock(self.api.last_hotel_time, self.api.last_hotel_minutes)
         self.state.expire_constraints_if_needed(self.state.hotel_minutes)
         self._dispatch_pending_nlp()
@@ -238,7 +241,7 @@ class HotelEngine:
                     last_snapshot_save = time.monotonic()
 
             except DayNotRunningError:
-                logger.info("Hotel day ended or is no longer running (409).")
+                logger.info("Hotel day ended or is no longer running (409/410).")
                 self.state.day_finished = True
                 self.state.day_status = "finished"
                 self.state.last_sync_ok = True
@@ -283,13 +286,21 @@ class HotelEngine:
                     self.state.event_cursor = next_cursor
                 break
             for ev in events:
-                if self.state.apply_event(ev):
+                applied = self.state.apply_event(ev)
+                if applied:
                     logger.info(
                         "[%s] Event #%s %s: %s",
                         self.state.hotel_time,
                         ev.get("event_id"),
                         ev.get("type"),
                         ev.get("data"),
+                    )
+                else:
+                    logger.debug(
+                        "[%s] Ignored duplicate Event #%s %s",
+                        self.state.hotel_time,
+                        ev.get("event_id"),
+                        ev.get("type"),
                     )
             self.state.event_cursor = next_cursor
             self._state_dirty = True
@@ -544,29 +555,50 @@ class HotelEngine:
                     )
                 except HotelApiError as exc:
                     if exc.status_code in {404, 409}:
-                        # 409 = already replied; never send duplicate /reply
+                        # 409 = already replied (e.g. attempt 1 succeeded before a 504 gateway timeout); never duplicate /reply
                         msg.replied = True
+                        msg.replied_at = msg.replied_at or self.state.hotel_minutes
+                        self.state.replied_message_ids.add(mid)
                         if msg.reply_payload is None:
                             msg.reply_payload = {
                                 "text": analysis.reply_text,
                                 "topics": analysis.topics,
                                 "escalate": analysis.escalate,
                             }
-                        self.state.replied_message_ids.add(mid)
                         self._state_dirty = True
+                        self.state.save_snapshot()
+                        guest_label = (booking.guest if booking and booking.guest else msg.booking_id) or "Guest"
+                        logger.info(
+                            "[%s] Reply to %s (%s) already recorded on server (%s).",
+                            self.state.hotel_time,
+                            msg.message_id,
+                            guest_label,
+                            exc.message,
+                        )
+                        self.state.log_action(
+                            "reply",
+                            {
+                                "message_id": msg.message_id,
+                                "booking_id": msg.booking_id,
+                                "topics": analysis.topics,
+                                "escalate": analysis.escalate,
+                                "text": analysis.reply_text,
+                            },
+                            summary=f"Reply to {guest_label} confirmed on hotel system.",
+                        )
                     else:
                         fails = self._reply_failures.get(mid, 0) + 1
                         self._reply_failures[mid] = fails
                         if fails < 5 and mid not in self.state.pending_messages:
                             self._reply_retry_after[mid] = time.monotonic() + min(2.0 * fails, 10.0)
                             self.state.pending_messages.append(mid)
-                    self.state.log_action(
-                        "reply",
-                        {"message_id": msg.message_id},
-                        success=False,
-                        error=str(exc),
-                    )
-                    logger.error("Failed replying to %s: %s", msg.message_id, exc)
+                        self.state.log_action(
+                            "reply",
+                            {"message_id": msg.message_id},
+                            success=False,
+                            error=str(exc),
+                        )
+                        logger.error("Failed replying to %s: %s", msg.message_id, exc)
         finally:
             self._in_flight_messages.discard(mid)
 
@@ -603,7 +635,37 @@ class HotelEngine:
             return f"Swapped unarrived booking {guest} to Room {rm.room} to free a Floor 1 room for a waiting guest."
         return f"Gave Room {rm.room} to {guest} because {why_text}."
 
+    async def _hydrate_missing_bookings_if_needed(self) -> None:
+        """If any arriving/waiting/imminent booking is only an unhydrated event stub, fetch all /bookings pages first."""
+        now_mono = time.monotonic()
+        if now_mono - self._last_bookings_refresh_mono < 4.0:
+            return
+        now = self.state.hotel_minutes
+        needs_hydration = any(
+            not b.has_full_record
+            and (
+                b.status == NormalizedStatus.ARRIVED_WAITING
+                or (
+                    b.status == NormalizedStatus.CONFIRMED
+                    and (b.effective_arrival_minutes() is None or (b.effective_arrival_minutes() or 0) <= now + self.settings.preassign_lead_minutes + 15)
+                )
+            )
+            for b in self.state.bookings.values()
+        )
+        if not needs_hydration:
+            return
+        self._last_bookings_refresh_mono = now_mono
+        try:
+            bookings = await self.api.get_bookings()
+            self.state.merge_hourly_bookings(bookings)
+            self._dispatch_pending_nlp()
+            self._state_dirty = True
+            logger.info("Hydrated missing booking metadata from GET /bookings (%d total)", len(bookings))
+        except Exception as exc:
+            logger.debug("On-demand booking hydration skipped/failed: %s", exc)
+
     async def step_schedule(self) -> None:
+        await self._hydrate_missing_bookings_if_needed()
         actions = self.scheduler.plan_actions(self.state)
         now_mono = time.monotonic()
 
@@ -718,8 +780,10 @@ class HotelEngine:
                 self._repair_cooldown[room_str] = time.monotonic() + 2.5
                 if exc.status_code == 409:
                     self._force_rooms_refresh = True
-                self.state.log_action("repair", {"room": room_str, "reason": reason}, success=False, error=str(exc))
-                logger.error("Failed dispatching repair to %s: %s", room_str, exc)
+                    logger.warning("[%s] Repair dispatch skipped/already active for %s: %s", self.state.hotel_time, room_str, exc.message)
+                else:
+                    self.state.log_action("repair", {"room": room_str, "reason": reason}, success=False, error=str(exc))
+                    logger.error("Failed dispatching repair to %s: %s", room_str, exc)
 
         for room_str, reason in actions.cleans:
             rm = self.state.rooms.get(room_str)
@@ -748,12 +812,14 @@ class HotelEngine:
                 self._clean_cooldown[room_str] = time.monotonic() + 2.5
                 if exc.status_code == 409:
                     self._force_rooms_refresh = True
-                    if "already" in exc.message.lower():
+                    if "already" in exc.message.lower() and "cleaner" in exc.message.lower():
                         rm.cleaner_inside = True
                         if rm.cleaning_started_at is None:
                             rm.cleaning_started_at = self.state.hotel_minutes
-                self.state.log_action("clean", {"room": room_str, "reason": reason}, success=False, error=str(exc))
-                logger.error("Failed dispatching cleaner to %s: %s", room_str, exc)
+                    logger.warning("[%s] Cleaner dispatch conflict/already inside %s: %s", self.state.hotel_time, room_str, exc.message)
+                else:
+                    self.state.log_action("clean", {"room": room_str, "reason": reason}, success=False, error=str(exc))
+                    logger.error("Failed dispatching cleaner to %s: %s", room_str, exc)
 
     def _alert_notice(self, text: str) -> None:
         banner = (
