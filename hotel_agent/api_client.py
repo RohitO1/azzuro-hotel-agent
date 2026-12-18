@@ -257,10 +257,26 @@ class HotelApiClient:
     async def get_bookings(self) -> list[BookingState]:
         data = await self._request("GET", "/bookings")
         self._record_sample("bookings", data)
-        raw_list = data.get("bookings") if isinstance(data, dict) else data
-        if not isinstance(raw_list, list):
-            raw_list = []
-        return [self.parse_booking_dict(item) for item in raw_list if isinstance(item, dict)]
+        if not isinstance(data, dict):
+            return [self.parse_booking_dict(item) for item in (data or []) if isinstance(item, dict)]
+
+        all_items: list[dict[str, Any]] = []
+        raw_list = data.get("bookings")
+        if isinstance(raw_list, list):
+            all_items.extend(item for item in raw_list if isinstance(item, dict))
+
+        try:
+            total_pages = int(data.get("pages") or 1)
+        except (TypeError, ValueError):
+            total_pages = 1
+
+        for page in range(2, min(total_pages, 50) + 1):
+            page_data = await self._request("GET", "/bookings", params={"page": page})
+            page_list = page_data.get("bookings") if isinstance(page_data, dict) else page_data
+            if isinstance(page_list, list):
+                all_items.extend(item for item in page_list if isinstance(item, dict))
+
+        return [self.parse_booking_dict(item) for item in all_items]
 
     async def get_events(self, after: int | str = 0) -> tuple[list[dict[str, Any]], int | str]:
         data = await self._request("GET", "/events", params={"after": after})

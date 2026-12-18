@@ -90,7 +90,7 @@ cp .env.example .env
 
 ## How to Run
 
-### 1. Run Automated Verification Suite (49 Tests)
+### 1. Run Automated Verification Suite (52 Tests)
 ```bash
 pytest -v
 ```

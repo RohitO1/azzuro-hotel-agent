@@ -152,6 +152,7 @@ class HotelEngine:
                 first_events = batch
         else:
             self.state.sync_rooms_from_api(rooms)
+            self.state.merge_hourly_bookings(bookings)
             await self._poll_events()
 
         self.state.update_clock(self.api.last_hotel_time, self.api.last_hotel_minutes)
@@ -282,14 +283,14 @@ class HotelEngine:
                     self.state.event_cursor = next_cursor
                 break
             for ev in events:
-                self.state.apply_event(ev)
-                logger.info(
-                    "[%s] Event #%s %s: %s",
-                    self.state.hotel_time,
-                    ev.get("event_id"),
-                    ev.get("type"),
-                    ev.get("data"),
-                )
+                if self.state.apply_event(ev):
+                    logger.info(
+                        "[%s] Event #%s %s: %s",
+                        self.state.hotel_time,
+                        ev.get("event_id"),
+                        ev.get("type"),
+                        ev.get("data"),
+                    )
             self.state.event_cursor = next_cursor
             self._state_dirty = True
             if len(events) < 50 or next_cursor == prev:
@@ -545,6 +546,12 @@ class HotelEngine:
                     if exc.status_code in {404, 409}:
                         # 409 = already replied; never send duplicate /reply
                         msg.replied = True
+                        if msg.reply_payload is None:
+                            msg.reply_payload = {
+                                "text": analysis.reply_text,
+                                "topics": analysis.topics,
+                                "escalate": analysis.escalate,
+                            }
                         self.state.replied_message_ids.add(mid)
                         self._state_dirty = True
                     else:
@@ -741,6 +748,10 @@ class HotelEngine:
                 self._clean_cooldown[room_str] = time.monotonic() + 2.5
                 if exc.status_code == 409:
                     self._force_rooms_refresh = True
+                    if "already" in exc.message.lower():
+                        rm.cleaner_inside = True
+                        if rm.cleaning_started_at is None:
+                            rm.cleaning_started_at = self.state.hotel_minutes
                 self.state.log_action("clean", {"room": room_str, "reason": reason}, success=False, error=str(exc))
                 logger.error("Failed dispatching cleaner to %s: %s", room_str, exc)
 

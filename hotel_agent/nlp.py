@@ -318,10 +318,7 @@ def _matches_any(text: str, patterns: list[str]) -> bool:
 
 
 def _parse_time_token(token: str) -> int | None:
-    m24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", token)
-    if m24:
-        return int(m24.group(1)) * 60 + int(m24.group(2))
-    m12 = re.search(r"\b(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\b", token, flags=re.IGNORECASE)
+    m12 = re.search(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b", token, flags=re.IGNORECASE)
     if m12:
         hh = int(m12.group(1))
         mm = int(m12.group(2) or 0)
@@ -331,6 +328,9 @@ def _parse_time_token(token: str) -> int | None:
         elif ampm == "am" and hh == 12:
             hh = 0
         return hh * 60 + mm
+    m24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", token)
+    if m24:
+        return int(m24.group(1)) * 60 + int(m24.group(2))
     return None
 
 
@@ -522,15 +522,31 @@ class HotelNLP:
                 if 1 not in reqs.required_floors:
                     reqs.required_floors.append(1)
 
-        # Negated floors/rooms
+        # Negated / upper-bound / lower-bound floors & rooms
+        wmap = {"ground": 1, "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "top": 4, "1": 1, "2": 2, "3": 3, "4": 4}
         for m in re.finditer(
             r"\b(?:not|no|avoid|away\s+from|don'?t\s+put\s+me\s+on)\s+(?:the\s+)?(ground|first|1st|second|2nd|third|3rd|fourth|4th|top)\s+floor\b",
             low,
         ):
-            wmap = {"ground": 1, "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "top": 4}
             fl = wmap[m.group(1)]
             if fl not in reqs.excluded_floors:
                 reqs.excluded_floors.append(fl)
+
+        m_max_fl = re.search(
+            r"\b(?:nothing|not|no\s+rooms?)\s+above\s+(?:the\s+)?(?:floor\s*)?(ground|first|1st|second|2nd|third|3rd|fourth|4th|[1-4])\b",
+            low,
+        )
+        if m_max_fl:
+            cap = wmap[m_max_fl.group(1)]
+            for fl in range(cap + 1, 5):
+                if fl not in reqs.excluded_floors:
+                    reqs.excluded_floors.append(fl)
+
+        if re.search(r"\b(scared|afraid|fear)\s+of\s+heights\b", low):
+            reqs.prefer_low_floor = True
+            for fl in (3, 4):
+                if fl not in reqs.excluded_floors:
+                    reqs.excluded_floors.append(fl)
 
         for m in re.finditer(r"\b(?:not|avoid|never)\s+(?:room\s+)?([1-4]0[1-5])\b", low):
             if m.group(1) not in reqs.excluded_rooms:
@@ -577,7 +593,11 @@ class HotelNLP:
             low,
         ):
             reqs.min_room_type = "family"
-        elif re.search(r"\b(double\s+bed|king\s+bed|queen\s+bed|double\s+room|partner|spouse|wife|husband|couple|two\s+adults|2\s+adults|crib|cot|baby)\b", low):
+        elif re.search(
+            r"\b(double\s+bed|king\s+bed|queen\s+bed|double\s+room|bigger\s+bed|larger\s+bed|bigger\s+room|"
+            r"partner|spouse|wife|husband|couple|two\s+adults|2\s+adults|2\s+people|two\s+people|joining\s+me|crib|cot|baby)\b",
+            low,
+        ):
             if ROOM_TYPE_RANK[booking.room_type] < ROOM_TYPE_RANK["double"]:
                 reqs.min_room_type = "double"
 
@@ -741,7 +761,7 @@ class HotelNLP:
             "3. NEVER promise, offer, or agree to give money back, refunds, discounts, or compensation. Only a manager can decide.\n"
             "4. If something in the room is broken/malfunctioning, set needs_repair=true and specify repair_room.\n"
             "5. Do NOT recommend moving a staying guest unless there is a serious safety hazard or uninhabitable condition (not for minor fixable repairs).\n"
-            "6. Never invent hotel amenities or policies you were not told (you know hours are 06:00-22:00, and the guest's current booking/room status provided below).\n"
+            "6. NEVER invent or guess hotel amenities, times, or policies (such as breakfast hours, parking availability, Wi-Fi passwords, checkout times, or after-hours check-in/staff outside 06:00-22:00). Reception operates strictly 06:00-22:00; for any unstated policy/amenity question, politely say our front-desk team will confirm directly.\n"
             "7. Reply in the SAME language as the guest's message.\n"
             "Return JSON with exact keys:\n"
             "{\n"

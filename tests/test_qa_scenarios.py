@@ -898,3 +898,49 @@ async def test_A11_children_assumption_and_F1_rate_limiter_live_default(tmp_path
         assert elapsed >= 1.0
     finally:
         await live_api.close()
+
+
+def test_out_of_order_events_and_partial_event_hourly_backfill() -> None:
+    """Out-of-order booking.created after booking.cancelled stays cancelled; partial arrival/changed events backfill from /bookings."""
+    st = StateStore()
+    st.sync_rooms_from_api(
+        [
+            RoomState(raw_room=105, room="105", floor=1, type="family", clean=True),
+            RoomState(raw_room=304, room="304", floor=3, type="double", occupied_by="B_PARTIAL", clean=True),
+        ]
+    )
+    # seq=5 cancellation arrives before seq=7 creation
+    st.apply_event({"seq": 5, "event_id": "E6", "type": "booking.cancelled", "occurred_at": "08:23", "data": {"booking_id": "B_OOO"}})
+    st.apply_event(
+        {
+            "seq": 7,
+            "event_id": "E4",
+            "type": "booking.created",
+            "occurred_at": "08:08",
+            "data": {"booking_id": "B_OOO", "guest": "Liam Okafor", "room_type": "single", "arrival_time": "5:10pm"},
+        }
+    )
+    assert st.bookings["B_OOO"].status.value == "cancelled"
+
+    # Partial booking.changed + guest.arrived before /bookings pages loaded
+    st.apply_event({"seq": 39, "event_id": "E39", "type": "booking.changed", "occurred_at": "15:00", "data": {"booking_id": "B_PARTIAL", "arrival_time": "17:35"}})
+    st.apply_event({"seq": 43, "event_id": "E43", "type": "guest.arrived", "occurred_at": "16:13", "data": {"booking_id": "B_PARTIAL", "room": 304}})
+    st.merge_hourly_bookings(
+        [
+            BookingState(
+                booking_id="B_PARTIAL",
+                guest="Dev Nguyen",
+                room_type="family",
+                step_free=True,
+                status="staying",
+                room="304",
+                comment="My father uses a wheelchair.",
+            )
+        ]
+    )
+    b = st.bookings["B_PARTIAL"]
+    assert b.guest == "Dev Nguyen"
+    assert b.room_type == "family"
+    assert b.step_free is True
+    assert b.needs_move_reason == "booking_changed_step_free"
+    assert "B_PARTIAL" in st.pending_comment_bookings

@@ -48,7 +48,7 @@ def infer_floor_from_number(room_num: str | int) -> int:
 
 
 def parse_hotel_minutes(value: Any) -> int | None:
-    """Parse a hotel time value ('14:30', '2026-12-18T14:30:00', int) into minutes since 00:00."""
+    """Parse a hotel time value ('14:30', '5:10pm', '11pm', '2026-12-18T14:30:00', int) into minutes since 00:00."""
     if value is None:
         return None
     if isinstance(value, (int, float)):
@@ -57,6 +57,16 @@ def parse_hotel_minutes(value: Any) -> int | None:
     s = str(value).strip()
     if not s:
         return None
+    m12 = re.search(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b", s, flags=re.IGNORECASE)
+    if m12:
+        hh = int(m12.group(1))
+        mm = int(m12.group(2) or 0)
+        ampm = m12.group(3).lower()
+        if ampm == "pm" and hh != 12:
+            hh += 12
+        elif ampm == "am" and hh == 12:
+            hh = 0
+        return hh * 60 + mm
     m = re.search(r"(\d{1,2}):(\d{2})(?::\d{2})?", s)
     if m:
         hh, mm = int(m.group(1)), int(m.group(2))
@@ -177,10 +187,13 @@ class BookingState(BaseModel):
     arrived_at: int | None = None
     checked_in_at: int | None = None
     checked_out_at: int | None = None
+    cancelled_at: int | None = None
+    last_event_occurred_at: int | None = None
     needs_move_reason: str | None = None
     comment_reqs: CommentRequirements = Field(default_factory=CommentRequirements)
     last_comment_analyzed: str | None = None
     last_event_seq: int = 0
+    event_updated_fields: set[str] = Field(default_factory=set)
     children_assumption_logged: bool = False
 
     def effective_room_type(self) -> RoomType:
