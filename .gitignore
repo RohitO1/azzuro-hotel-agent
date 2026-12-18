@@ -1,0 +1,25 @@
+# Secrets & environment files (never commit real API keys)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*secret*
+
+# Python & test artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime state & logs
+logs/
+state/
+*.log
+*.jsonl
+*.tmp
+
+# OS files
+.DS_Store
