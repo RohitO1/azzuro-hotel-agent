@@ -1,7 +1,7 @@
 # Requirements Audit (`REQUIREMENTS_CHECK.md`) — Post-Phase 5
 
 **Audit Policy:**
-- `DONE-VERIFIED`: Directly proved by executed automated tests (`48/48` passing in `pytest -v`, including QA scenarios `T1`–`T11`), live Gemini API calls, live local dashboard checks (`HTTP 200`), or live Azzurro API auth checks (`HTTP 409`).
+- `DONE-VERIFIED`: Directly proved by executed automated tests (`49/49` passing in `pytest -v`, including QA scenarios `T1`–`T11` and Node JS frontend execution), live Gemini API calls, live local dashboard checks (`HTTP 200`), or live Azzurro API auth checks (`HTTP 409`).
 - `DONE-UNTESTED`: Implemented in code, not yet exercised by a live run.
 - `PARTIAL`: Implemented and verified locally/on `MockHotelServer`, awaiting the live Azzurro Practice Day (`200 OK` payloads) or final human action (recording the video).
 - `MISSING`: Not yet completed (`R42` GitHub remote repository creation & push).
@@ -58,7 +58,7 @@
 ---
 
 ## Summary Counts (Post-Phase 5 — Total 42 Requirements)
-- **DONE-VERIFIED**: **30** (`R2`, `R3`, `R7`–`R10`, `R12`–`R18`, `R20`, `R22`–`R23`, `R27`–`R40` — proved by **48/48 passing tests** in `pytest -v` including `T1`–`T11`, live Gemini NLP tests, live HTTP 200 dashboard, and live Azzurro `409` auth check)
+- **DONE-VERIFIED**: **30** (`R2`, `R3`, `R7`–`R10`, `R12`–`R18`, `R20`, `R22`–`R23`, `R27`–`R40` — proved by **49/49 passing tests** in `pytest -v` including `T1`–`T11`, live Gemini NLP tests, live HTTP 200 dashboard, and live Azzurro `409` auth check)
 - **DONE-UNTESTED**: **1** (`R5` — one-time 30-min Final Run)
 - **PARTIAL**: **10** (`R1`, `R4`, `R6`, `R11`, `R19`, `R21`, `R24`–`R26` awaiting live Azzurro Practice Day; `R41` awaiting your video recording)
 - **MISSING**: **1** (`R42` — pushing repository to GitHub)

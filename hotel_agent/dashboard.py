@@ -679,6 +679,15 @@ let currentLang = "en";
 let latestState = null;
 let pendingModalAction = null;
 
+function esc(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function initManualTopics() {
   const grid = document.getElementById("replyTopicsGrid");
   grid.innerHTML = TOPICS_LIST.map(([val, lbl]) =>
@@ -808,7 +817,14 @@ function renderAttentionBanner(d) {
   const notices = (d.notices || []).filter(n => !n.expired);
   if (notices.length === 0) {
     const pastNotices = d.notices || [];
-    if (pastNotices.length > 0) {
+    if (d.bot_status === "waiting") {
+      banner.className = "attention-banner calm";
+      title.textContent = "⏳ Waiting for Hotel Day to Start";
+      badge.className = "badge badge-blue";
+      badge.textContent = "Connected • Ready";
+      body.textContent = "Connected with your hotel API key, but no day is running yet (server says: Start a Practice Day on your interview page). Once you click Start, live rooms, bookings, events, and automatic actions appear here right away.";
+      details.style.display = "none";
+    } else if (pastNotices.length > 0) {
       banner.className = "attention-banner calm";
       title.textContent = "✓ Notice window ended — hotel back to normal";
       badge.className = "badge badge-green";

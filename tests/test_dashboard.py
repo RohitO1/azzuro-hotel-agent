@@ -135,3 +135,93 @@ async def test_overrides_file_and_manual_commands(tmp_path) -> None:
     finally:
         await api.close()
         await llm.close()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_frontend_js_renders_without_errors(tmp_path) -> None:
+    import json
+    import shutil
+    import subprocess
+    from hotel_agent.demo import DemoController
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available for JS execution test")
+
+    settings = Settings(llm_provider="none", state_dir=tmp_path / "state", log_dir=tmp_path / "logs")
+    demo = DemoController(settings, speed=4.0, use_llm=False)
+    engine = demo.build_engine()
+    dash_app = create_dashboard_app(engine, demo_controller=demo)
+    try:
+        waiting_state = engine.state.to_dashboard_dict()
+        await engine.initialize(fresh=True)
+        demo.srv.step_to(13 * 60)
+        await engine.run_single_tick()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dash_app), base_url="http://dash") as c:
+            html = (await c.get("/")).text
+            active_state = (await c.get("/api/state")).json()
+    finally:
+        await demo.close()
+
+    js_code = html.split("<script>")[1].split("</script>")[0]
+    harness = f"""
+const vm = require("vm");
+const elements = new Map();
+function makeEl(id) {{
+  if (!elements.has(id)) {{
+    elements.set(id, {{
+      id,
+      textContent: "",
+      innerHTML: "",
+      value: "",
+      title: "",
+      checked: false,
+      style: {{}},
+      dataset: {{}},
+      className: "",
+      classList: {{ toggle: () => {{}} }},
+      onclick: null,
+    }});
+  }}
+  return elements.get(id);
+}}
+const context = {{
+  console,
+  Map,
+  Set,
+  Array,
+  Object,
+  JSON,
+  String,
+  Math,
+  Boolean,
+  parseInt,
+  Error,
+  setInterval: () => 0,
+  fetch: async () => ({{ ok: true, json: async () => ({json.dumps(waiting_state)}) }}),
+  document: {{
+    getElementById: (id) => makeEl(id),
+    querySelectorAll: () => [],
+  }},
+}};
+vm.runInNewContext({json.dumps(js_code)}, context);
+context.renderState({json.dumps(waiting_state)});
+if (makeEl("hotelClock").textContent !== "06:00 (Wait)") {{
+  throw new Error("Unexpected waiting clock: " + makeEl("hotelClock").textContent);
+}}
+if (!makeEl("attTitle").textContent.includes("Waiting")) {{
+  throw new Error("Unexpected waiting banner: " + makeEl("attTitle").textContent);
+}}
+context.renderState({json.dumps(active_state)});
+if (!makeEl("roomsMap").innerHTML.includes("room-card")) {{
+  throw new Error("Rooms failed to render in active state");
+}}
+context.toggleLang();
+if (makeEl("langBtn").textContent !== "English") {{
+  throw new Error("Language toggle failed");
+}}
+console.log("JS_RENDER_OK", makeEl("hotelClock").textContent, makeEl("attTitle").textContent);
+"""
+    res = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"JS runtime error:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}"
+    assert "JS_RENDER_OK" in res.stdout
