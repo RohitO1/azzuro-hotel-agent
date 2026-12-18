@@ -109,6 +109,8 @@ class HotelEngine:
         while not self._stop_event.is_set():
             try:
                 status_data = await self.api.get_status()
+                self.state.last_sync_ok = True
+                self.state.last_api_error = None
                 self.state.status_raw = status_data
                 self.state.update_clock(self.api.last_hotel_time, self.api.last_hotel_minutes)
                 is_fin = self._is_day_finished(status_data)
@@ -122,12 +124,23 @@ class HotelEngine:
                 rooms = await self.api.get_rooms()
                 bookings = await self.api.get_bookings()
                 first_events, next_cursor = await self.api.get_events(after=0)
+                self.state.last_sync_ok = True
+                self.state.last_api_error = None
                 break
             except DayNotRunningError:
+                self.state.last_sync_ok = True
+                self.state.last_api_error = None
                 self.state.day_status = "waiting_to_start"
                 if not wait_for_day:
                     raise
                 logger.info("Waiting for hotel day to start on the interview page...")
+                await asyncio.sleep(4.0)
+            except HotelApiError as exc:
+                if not wait_for_day or exc.status_code in {401, 403}:
+                    raise
+                self.state.last_sync_ok = False
+                self.state.last_api_error = str(exc)
+                logger.warning("Transient API error while waiting for hotel day to start (%s); retrying in 4s", exc)
                 await asyncio.sleep(4.0)
 
         if self._stop_event.is_set():

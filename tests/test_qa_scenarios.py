@@ -1048,3 +1048,52 @@ async def test_initialize_waits_when_previous_day_finished_then_starts(tmp_path,
     finally:
         await api.close()
         await nlp.llm.close()
+
+
+@pytest.mark.asyncio
+async def test_initialize_recovers_from_transient_dns_connect_error(tmp_path, monkeypatch) -> None:
+    """Transient DNS/network ConnectErrors while waiting in initialize() must retry instead of crashing."""
+    srv = MockHotelServer()
+
+    asgi = httpx.ASGITransport(app=srv.build_app())
+    status_calls = {"n": 0}
+    sync_states: list[tuple[bool, str | None]] = []
+
+    async def fast_sleep(_delay: float) -> None:
+        sync_states.append((eng.state.last_sync_ok, eng.state.last_api_error))
+
+    monkeypatch.setattr("asyncio.sleep", fast_sleep)
+
+    async def flaky_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status"):
+            status_calls["n"] += 1
+            if status_calls["n"] <= 6:
+                raise httpx.ConnectError(
+                    "[Errno 8] nodename nor servname provided, or not known",
+                    request=request,
+                )
+        return await asgi.handle_async_request(request)
+
+    settings = Settings(
+        llm_provider="none",
+        state_dir=tmp_path / "state",
+        log_dir=tmp_path / "logs",
+    )
+    api = HotelApiClient(
+        base_url="http://mockhotel",
+        api_key="test_key",
+        rate_limiter=SlidingWindowRateLimiter(max_calls=10000, period_sec=1.0, min_spacing_sec=0.0),
+        transport=httpx.MockTransport(flaky_handler),
+    )
+    nlp = HotelNLP(UnifiedLLMClient(settings))
+    eng = HotelEngine(settings=settings, api=api, nlp=nlp, enable_desktop_notify=False)
+    try:
+        await eng.initialize(wait_for_day=True, fresh=True)
+        assert status_calls["n"] > 6
+        assert any(ok is False and err and "Errno 8" in err for ok, err in sync_states)
+        assert eng.state.last_sync_ok is True
+        assert eng.state.last_api_error is None
+        assert eng.state.day_status == "running"
+    finally:
+        await api.close()
+        await nlp.llm.close()
