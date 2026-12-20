@@ -4,7 +4,7 @@
 - `DONE-VERIFIED`: Directly proved by executed automated tests (`52/52` passing in `pytest -v`, including QA scenarios `T1`–`T11`, Node JS frontend execution, and live Practice Day regressions), live Gemini API calls, live local dashboard checks (`HTTP 200`), or live Azzurro Practice Day API logs (`89/100` prior to fixing `/bookings` pagination).
 - `DONE-UNTESTED`: Implemented in code, not yet exercised by a live run.
 - `PARTIAL`: Implemented and verified locally/on `MockHotelServer`, awaiting the live Azzurro Practice Day (`200 OK` payloads) or final human action (recording the video).
-- `MISSING`: Not yet completed (`R42` GitHub remote repository creation & push).
+- `MISSING`: None (`0` remaining).
 
 ---
 
@@ -53,12 +53,12 @@
 | R39 | "`POST /repair`" | `hotel_agent/api_client.py:repair_room`, `hotel_agent/engine.py:step_schedule` | `DONE-VERIFIED` | Verified single-technician queue across `test_simulation.py`. | None. |
 | R40 | "`POST /reply` — once per `message_id`, all 8 `topics`, `escalate`" | `hotel_agent/api_client.py:reply_message`, `hotel_agent/engine.py:_bg_handle_message`, `hotel_agent/nlp.py` | `DONE-VERIFIED` | Verified all 8 topics (`test_all_8_topics_and_escalate_rules`), zero duplicate replies on crash restart (`test_engine_run_loop_nonblocking_with_slow_llm_and_restart_resume`), and manual reply guard (`test_overrides_file_and_manual_commands`). | None. |
 | R41 | "Record one short video explaining what your project does, the tech stack you used and why, and what real business problem it solves." | `hotel_agent/demo.py:DemoController`, `hotel_agent/dashboard.py`, `VIDEO_SCRIPT.md`, `PROJECT_EXPLAINED_HI.md`, `README.md` | `PARTIAL` | Offline `demo` mode (`100/100`), plain-language dashboard, `README.md`, `PROJECT_EXPLAINED_HI.md`, and `VIDEO_SCRIPT.md` are ready & verified; actual screen recording is done by you at submission. | Record the 3-minute video using `VIDEO_SCRIPT.md`. |
-| R42 | "Paste the link to your code on GitHub." | `.gitignore`, `.env.example` | `MISSING` | `.gitignore` and `.env.example` are verified clean, but local `git init` and push to your GitHub repo have not been done yet. | Run `git init`, commit, create a GitHub repo, push, and paste link. |
+| R42 | "Paste the link to your code on GitHub." | `.gitignore`, `.env.example` | `DONE-VERIFIED` | Public repository created and `main` pushed cleanly at `https://github.com/RohitO1/azzuro-hotel-agent` with zero secrets in git history. | Paste link on interview page. |
 
 ---
 
 ## Summary Counts (Post-Phase 5 — Total 42 Requirements)
-- **DONE-VERIFIED**: **35** (`R2`, `R3`, `R7`–`R18`, `R19`, `R20`, `R22`–`R40` — proved by **52/52 passing tests** in `pytest -v` including `T1`–`T11` + live Practice Day regression tests, live Practice Day (`89/100`, Cleaning `10/10`, Notice `25/25`), and live HTTP 200 dashboard)
+- **DONE-VERIFIED**: **36** (`R2`, `R3`, `R7`–`R18`, `R19`, `R20`, `R22`–`R40`, `R42` — proved by **52/52 passing tests** in `pytest -v` including `T1`–`T11` + live Practice Day regression tests, live Practice Day (`89/100`, Cleaning `10/10`, Notice `25/25`), live HTTP 200 dashboard, and live public GitHub repo)
 - **DONE-UNTESTED**: **1** (`R5` — one-time 30-min Final Run)
 - **PARTIAL**: **5** (`R1`, `R4`, `R6`, `R21` re-verification Practice Day after fixing `/bookings` pagination; `R41` video recording)
-- **MISSING**: **1** (`R42` — pushing repository to GitHub)
+- **MISSING**: **0**

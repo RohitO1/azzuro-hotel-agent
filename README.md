@@ -57,8 +57,8 @@ An autonomous software agent that runs a 20-room, 4-floor hotel through the Azzu
 
 ### Install
 ```bash
-git clone <your-repo-url>
-cd azzuro-rohit
+git clone https://github.com/RohitO1/azzuro-hotel-agent.git
+cd azzuro-hotel-agent
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
